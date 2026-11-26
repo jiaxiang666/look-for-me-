@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>帮我看看 · W3C WebMCP 测试页</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+      max-width: 820px;
+      margin: 32px auto;
+      padding: 0 20px;
+      line-height: 1.6;
+      color: #181c28;
+      background: #f8f9fc;
+    }
+    .card {
+      background: #fff;
+      border: 1px solid #e3e6ef;
+      border-radius: 12px;
+      padding: 18px 20px;
+      margin-bottom: 16px;
+    }
+    h1 { margin-top: 0; font-size: 22px; }
+    h2 { margin-top: 0; font-size: 16px; }
+    code {
+      background: #eef1f8;
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-size: 12.5px;
+    }
+    #log {
+      font-family: ui-monospace, Menlo, Consolas, monospace;
+      font-size: 12px;
+      background: #12151f;
+      color: #e6edf7;
+      padding: 12px;
+      border-radius: 8px;
+      min-height: 90px;
+      white-space: pre-wrap;
+    }
+    form {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    input, button {
+      padding: 7px 10px;
+      border-radius: 7px;
+      border: 1px solid #d5dbe8;
+      font: inherit;
+    }
+    button {
+      background: #4f46e5;
+      color: #fff;
+      border: none;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>帮我看看 · W3C WebMCP 测试沙盒</h1>
+    <p>
+      本页面模拟 <code>dsh-webmcp</code> 支持的多层 WebMCP 工具暴露面，方便测试「帮我看看」的发现、调用、截断策略与破坏性确认闸。
+    </p>
+    <ul>
+      <li><code>navigator.modelContext</code>：<code>search_catalog</code>（只读查询）、<code>delete_draft</code>（<code>destructiveHint: true</code>，触发二次确认）</li>
+      <li><code>window.webmcp</code>：<code>get_page_stats</code>（支持传入 <code>longText: true</code> 测试结构保留截断）</li>
+      <li><code>form[data-webmcp-tool]</code>：<code>submit_feedback</code>（声明式 HTML 表单工具）</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>声明式表单工具（submit_feedback）</h2>
+    <form data-webmcp-tool="submit_feedback" data-webmcp-description="提交对测试页面的反馈信息" id="fbForm">
+      <input name="topic" placeholder="主题" required>
+      <input name="comment" placeholder="反馈内容" required>
+      <button type="submit">提交</button>
+    </form>
+    <p>表单输出：<span data-webmcp-result id="fbResult">尚未提交</span></p>
+  </div>
+
+  <div class="card">
+    <h2>页面内工具调用日志</h2>
+    <div id="log">等待扩展调用 WebMCP 工具…</div>
+  </div>
+
+  <script>
+    const logEl = document.getElementById('log');
+    function appendLog(msg) {
+      const time = new Date().toLocaleTimeString();
+      logEl.textContent = `[${time}] ${msg}\n` + logEl.textContent;
+    }
+
+    const catalog = [
+      { id: 'item-1', name: 'WebMCP Bridge Kit', category: 'protocol', price: 0, status: 'stable' },
+      { id: 'item-2', name: 'DeepSeek Reasoner Pack', category: 'llm', price: 19, status: 'active' },
+      { id: 'item-3', name: 'Draft Memo #42', category: 'draft', price: 0, status: 'draft' },
+    ];
+
+    // 1. navigator.modelContext
+    navigator.modelContext = {
+      tools: [
+        {
+          name: 'search_catalog',
+          description: '按关键词搜索当前测试目录中的条目（只读）。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              q: { type: 'string', description: '搜索关键词，可为空返回全部' }
+            }
+          },
+          annotations: { readOnlyHint: true, destructiveHint: false },
+          execute: async (args = {}) => {
+            const q = String(args.q || '').trim().toLowerCase();
+            const hits = q
+              ? catalog.filter((x) => x.name.toLowerCase().includes(q) || x.category.includes(q))
+              : catalog;
+            appendLog(`search_catalog(${JSON.stringify(args)}) -> ${hits.length} 条`);
+            return { total: hits.length, items: hits };
+          }
+        },
+        {
+          name: 'delete_draft',
+          description: '删除指定草稿条目（破坏性操作，用于验证确认闸）。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', description: '要删除的条目 ID，例如 item-3' }
+            },
+            required: ['id']
+          },
+          annotations: { readOnlyHint: false, destructiveHint: true },
+          execute: async (args = {}) => {
+            appendLog(`delete_draft(${JSON.stringify(args)}) 已执行`);
+            return { deleted: true, id: args.id };
+          }
+        }
+      ]
+    };
+
+    // 2. window.webmcp
+    window.webmcp = {
+      tools: [
+        {
+          name: 'get_page_stats',
+          description: '获取页面统计摘要；传入 longText=true 可测试 dsh-webmcp 结构保留截断策略。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              longText: { type: 'boolean', description: '是否返回超长 description 字段' }
+            }
+          },
+          annotations: { readOnlyHint: true },
+          execute: async (args = {}) => {
+            appendLog(`get_page_stats(${JSON.stringify(args)})`);
+            return {
+              catalogCount: catalog.length,
+              protocol: 'W3C WebMCP Demo',
+              description: args.longText ? '超长说明内容 '.repeat(3000) : '页面运行正常，支持 4 个站点工具。'
+            };
+          }
+        }
+      ]
+    };
+
+    // 3. form[data-webmcp-tool]
+    document.getElementById('fbForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const summary = `已收到反馈 [${fd.get('topic')}]: ${fd.get('comment')}`;
+      document.getElementById('fbResult').textContent = summary;
+      appendLog(`submit_feedback -> ${summary}`);
+    });
+  </script>
+</body>
+</html>

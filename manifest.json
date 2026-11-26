@@ -1,0 +1,58 @@
+{
+  "manifest_version": 3,
+  "name": "帮我看看（jiaxiang666）- WebMCP AI 助手",
+  "version": "1.0.0",
+  "author": "jiaxiang666",
+  "homepage_url": "https://github.com/jiaxiang666/look-for-me-",
+  "description": "by jiaxiang666 · 基于 dsh-webmcp 策略的独立浏览器助手：支持 DeepSeek API 独立配置、W3C WebMCP 工具发现与调用、网页正文降级与悬浮可调对话窗。",
+  "permissions": [
+    "storage",
+    "scripting",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "帮我看看（jiaxiang666）",
+    "default_popup": "src/popup.html",
+    "default_icon": {
+      "16": "assets/icon16.png",
+      "48": "assets/icon48.png",
+      "128": "assets/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "assets/icon16.png",
+    "48": "assets/icon48.png",
+    "128": "assets/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*",
+        "file://*/*"
+      ],
+      "js": [
+        "src/shared/markdown.js",
+        "src/content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "src/content.css"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ]
+}

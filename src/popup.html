@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>帮我看看 · jiaxiang666 - 配置</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="head">
+    <div>
+      <h1>帮我看看 · jiaxiang666</h1>
+      <p>基于 dsh-webmcp 策略的独立 WebMCP 助手</p>
+    </div>
+    <button type="button" id="openWidgetBtn" class="btn-secondary">打开悬浮窗</button>
+  </header>
+
+  <form id="cfgForm" class="form">
+    <div class="field">
+      <label for="apiKey">DeepSeek API Key</label>
+      <input id="apiKey" type="password" placeholder="sk-..." autocomplete="off">
+    </div>
+
+    <div class="field">
+      <label for="baseUrl">API Base URL（兼容 OpenAI 格式）</label>
+      <input id="baseUrl" type="text" placeholder="https://api.deepseek.com">
+    </div>
+
+    <div class="field">
+      <label for="model">模型（deepseek-chat / deepseek-reasoner 等）</label>
+      <input id="model" type="text" list="modelOptions" placeholder="deepseek-chat">
+      <datalist id="modelOptions">
+        <option value="deepseek-chat"></option>
+        <option value="deepseek-reasoner"></option>
+      </datalist>
+    </div>
+
+    <div class="field">
+      <label for="systemPrompt">附加系统指令（可选）</label>
+      <textarea id="systemPrompt" rows="2" placeholder="自定义回答偏好…"></textarea>
+    </div>
+
+    <div class="grid2">
+      <div class="field">
+        <label for="maxToolSteps">最大工具步数</label>
+        <input id="maxToolSteps" type="number" min="1" max="12">
+      </div>
+      <div class="field">
+        <label for="maxResultChars">单次结果截断字数</label>
+        <input id="maxResultChars" type="number" min="1000" max="100000" step="1000">
+      </div>
+    </div>
+
+    <label class="check">
+      <input id="autoFallbackPageText" type="checkbox">
+      <span>站点无 WebMCP 工具时自动降级读取页面正文</span>
+    </label>
+
+    <label class="check">
+      <input id="requireConfirmDestructive" type="checkbox">
+      <span>执行破坏性工具（destructiveHint:true）前弹窗确认</span>
+    </label>
+
+    <label class="check">
+      <input id="floatingButtonEnabled" type="checkbox">
+      <span>在网页右下角显示「帮我看看」悬浮按钮</span>
+    </label>
+
+    <div class="actions">
+      <button type="submit" class="btn-primary">保存配置</button>
+      <button type="button" id="testBtn" class="btn-secondary">测试连接</button>
+      <button type="button" id="demoBtn" class="btn-secondary">打开测试页</button>
+    </div>
+
+    <div id="status" class="status" role="status"></div>
+  </form>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
