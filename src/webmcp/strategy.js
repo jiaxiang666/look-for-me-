@@ -206,3 +206,12 @@ export function diffManifests(prevNames = [], nextNames = []) {
   if (added.length === 0 && removed.length === 0) return null;
   return { added, removed };
 }
+
+const SENSITIVE_UI_RE =
+  /(删除|清空|移除|注销|销毁|卸载|支付|付款|下单|立即购买|确认购买|转账|解绑|永久|delete|remove|destroy|drop|erase|purge|pay now|checkout|purchase|unsubscribe|deactivate)/i;
+
+export function isSensitiveUiTarget(text = '') {
+  const raw = String(text || '').trim();
+  if (!raw) return false;
+  return SENSITIVE_UI_RE.test(raw);
+}

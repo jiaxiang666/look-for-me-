@@ -8,6 +8,7 @@ import {
   truncateToolResult,
   computeReadiness,
   diffManifests,
+  isSensitiveUiTarget,
 } from '../src/webmcp/strategy.js';
 
 test('isPrivateHostname detects loopback, private IPv4/IPv6, and local suffixes', () => {
@@ -119,4 +120,14 @@ test('computeReadiness and diffManifests match dsh-webmcp formulas', () => {
 
   assert.equal(diffManifests(['a', 'b'], ['a', 'b']), null);
   assert.deepEqual(diffManifests(['a', 'b'], ['b', 'c']), { added: ['c'], removed: ['a'] });
+});
+
+test('isSensitiveUiTarget flags destructive and payment actions only', () => {
+  assert.equal(isSensitiveUiTarget('删除此项目'), true);
+  assert.equal(isSensitiveUiTarget('立即购买并付款'), true);
+  assert.equal(isSensitiveUiTarget('Delete Repository'), true);
+  assert.equal(isSensitiveUiTarget('Pay Now'), true);
+  assert.equal(isSensitiveUiTarget('搜索商品'), false);
+  assert.equal(isSensitiveUiTarget('提交代码运行测试'), false);
+  assert.equal(isSensitiveUiTarget(''), false);
 });
