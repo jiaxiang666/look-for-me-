@@ -42,7 +42,7 @@
     <div class="grid2">
       <div class="field">
         <label for="maxToolSteps">最大工具步数</label>
-        <input id="maxToolSteps" type="number" min="1" max="12">
+        <input id="maxToolSteps" type="number" min="1" max="20">
       </div>
       <div class="field">
         <label for="maxResultChars">单次结果截断字数</label>
@@ -56,8 +56,18 @@
     </label>
 
     <label class="check">
+      <input id="allowPageUiActions" type="checkbox">
+      <span>允许直接操作当前网页界面（点击/输入/滚动，无需 WebMCP）</span>
+    </label>
+
+    <label class="check">
+      <input id="autoSaveSessions" type="checkbox">
+      <span>自动保存对话历史（chrome.storage.local，刷新自动恢复）</span>
+    </label>
+
+    <label class="check">
       <input id="requireConfirmDestructive" type="checkbox">
-      <span>执行破坏性工具（destructiveHint:true）前弹窗确认</span>
+      <span>执行破坏性或敏感操作（删除/支付等）前弹窗确认</span>
     </label>
 
     <label class="check">

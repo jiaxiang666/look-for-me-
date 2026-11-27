@@ -18,7 +18,9 @@
   const state = {
     mode: 'fab', // 'fab' | 'popover' | 'dialog'
     settingsOpen: false,
+    settingsReturnMode: 'dialog',
     toolsOpen: false,
+    historyOpen: false,
     busy: false,
     presetIdx: 1,
     fabPos: { right: 20, bottom: 28 },
@@ -26,8 +28,12 @@
     config: null,
     discovery: null,
     selectionText: '',
-    turns: [], // { role: 'user'|'assistant', text, reasoning, traces, confirm, error, streaming }
+    pendingImages: [], // { id, dataUrl, thumbUrl, name }
+    sessionId: `ses_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    sessions: [],
+    turns: [], // { role: 'user'|'assistant', text, thumbs, reasoning, traces, confirm, error, streaming }
     port: null,
+    restoredOnce: false,
   };
 
   let shadow = null;
@@ -180,11 +186,13 @@
         active.streaming = false;
         active.usage = msg.usage || null;
         state.busy = false;
+        persistCurrentSession();
         render();
       } else if (msg.type === 'stopped') {
         cancelScheduledActiveTurnRender();
         if (active) active.streaming = false;
         state.busy = false;
+        persistCurrentSession();
         render();
       } else if (msg.type === 'error') {
         cancelScheduledActiveTurnRender();
@@ -196,6 +204,7 @@
         if (msg.code === 'no-api-key') {
           state.settingsOpen = true;
         }
+        persistCurrentSession();
         render();
       } else if (msg.type === 'cleared') {
         cancelScheduledActiveTurnRender();
@@ -209,6 +218,9 @@
           if (el) el.textContent = '配置已保存';
         }
         renderSettingsInputs();
+        syncUiActionToggles();
+        syncVisionWarnings();
+        renderHeaderStatus();
         updateFabVisibility();
       } else if (msg.type === 'connection_result') {
         const el = shadow?.querySelector('.bwkk-settings-status');
@@ -216,10 +228,178 @@
           el.textContent = msg.message || (msg.ok ? '连接成功' : '连接失败');
           el.style.color = msg.ok ? 'var(--ok)' : 'var(--danger)';
         }
+      } else if (msg.type === 'captured_image' && msg.dataUrl) {
+        compressImageSource(msg.dataUrl).then((imgObj) => {
+          if (imgObj) addPendingImage(imgObj);
+        });
+      } else if (msg.type === 'capture_error') {
+        const activeTurn = getActiveAssistantTurn();
+        if (state.mode === 'dialog' && activeTurn) {
+          activeTurn.error = msg.message || '截图失败';
+          render();
+        }
+      } else if (msg.type === 'session_restored') {
+        if (msg.session && state.turns.length === 0 && Array.isArray(msg.session.turns) && msg.session.turns.length > 0) {
+          state.sessionId = msg.session.id;
+          state.turns = msg.session.turns;
+          render();
+        }
+      } else if (msg.type === 'session_loaded' && msg.session) {
+        state.sessionId = msg.session.id;
+        state.turns = Array.isArray(msg.session.turns) ? msg.session.turns : [];
+        state.historyOpen = false;
+        state.settingsOpen = false;
+        state.mode = 'dialog';
+        render();
+      } else if (msg.type === 'sessions_list' || msg.type === 'session_saved') {
+        if (Array.isArray(msg.sessions)) {
+          state.sessions = msg.sessions;
+          renderHistoryDrawer();
+        }
       }
     });
 
     return port;
+  }
+
+  function newSessionId() {
+    return `ses_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  }
+
+  function persistCurrentSession() {
+    if (state.config?.autoSaveSessions === false) return;
+    if (!state.turns.length) return;
+    try {
+      ensurePort().postMessage({
+        type: 'save_session',
+        sessionId: state.sessionId,
+        url: location.href,
+        title: document.title || location.href,
+        turns: state.turns,
+      });
+    } catch {}
+  }
+
+  function isTextOnlyDeepSeekConfig(cfg) {
+    const base = String(cfg?.baseUrl || 'https://api.deepseek.com').toLowerCase();
+    const model = String(cfg?.model || 'deepseek-chat').trim().toLowerCase();
+    return base.includes('api.deepseek.com') && /^deepseek-(chat|reasoner|coder)/.test(model);
+  }
+
+  function compressImageSource(src) {
+    return new Promise((resolve) => {
+      try {
+        const img = new Image();
+        img.onload = () => {
+          const encode = (maxEdge, quality) => {
+            let w = img.naturalWidth || img.width || 1;
+            let h = img.naturalHeight || img.height || 1;
+            if (w > maxEdge || h > maxEdge) {
+              const ratio = Math.min(maxEdge / w, maxEdge / h);
+              w = Math.max(1, Math.round(w * ratio));
+              h = Math.max(1, Math.round(h * ratio));
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return null;
+            ctx.drawImage(img, 0, 0, w, h);
+            return canvas.toDataURL('image/jpeg', quality);
+          };
+          const dataUrl = encode(1600, 0.82);
+          const thumbUrl = encode(160, 0.7);
+          if (!dataUrl) return resolve(null);
+          resolve({
+            id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            dataUrl,
+            thumbUrl: thumbUrl || dataUrl,
+          });
+        };
+        img.onerror = () => resolve(null);
+        img.src = src;
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  function handleImageFiles(fileList) {
+    const files = Array.from(fileList || []).filter((f) => f && f.type && f.type.startsWith('image/'));
+    for (const file of files.slice(0, 4)) {
+      const reader = new FileReader();
+      reader.onload = async () => {
+        if (typeof reader.result === 'string') {
+          const compressed = await compressImageSource(reader.result);
+          if (compressed) addPendingImage(compressed);
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+  }
+
+  function addPendingImage(imgObj) {
+    if (!imgObj || state.pendingImages.length >= 4) return;
+    state.pendingImages.push(imgObj);
+    renderPendingImages();
+    syncPopoverButtons();
+    syncVisionWarnings();
+  }
+
+  function removePendingImage(id) {
+    state.pendingImages = state.pendingImages.filter((x) => x.id !== id);
+    renderPendingImages();
+    syncPopoverButtons();
+    syncVisionWarnings();
+  }
+
+  function renderPendingImages() {
+    if (!shadow) return;
+    const html = state.pendingImages
+      .map(
+        (img) => `
+          <div class="bwkk-img-thumb">
+            <img src="${escapeHtml(img.thumbUrl || img.dataUrl)}" alt="附带图片">
+            <button type="button" class="bwkk-img-del" data-del-img="${escapeHtml(img.id)}" title="移除图片">×</button>
+          </div>`
+      )
+      .join('');
+    shadow.querySelectorAll('.bwkk-img-strip').forEach((el) => {
+      el.innerHTML = html;
+      el.classList.toggle('bwkk-hidden', state.pendingImages.length === 0);
+    });
+  }
+
+  function syncVisionWarnings() {
+    if (!shadow) return;
+    const showWarn = state.pendingImages.length > 0 && isTextOnlyDeepSeekConfig(state.config);
+    shadow.querySelectorAll('.bwkk-vision-warn').forEach((el) => {
+      el.classList.toggle('bwkk-hidden', !showWarn);
+    });
+  }
+
+  function syncUiActionToggles() {
+    if (!shadow) return;
+    const checked = state.config ? state.config.allowPageUiActions !== false : true;
+    shadow.querySelectorAll('[data-ui-toggle]').forEach((cb) => {
+      cb.checked = checked;
+    });
+  }
+
+  function syncPopoverButtons() {
+    if (!shadow) return;
+    const pop = shadow.querySelector('.bwkk-popover');
+    const popTa = pop?.querySelector('.bwkk-pop-textarea');
+    const oneClickBtn = pop?.querySelector('[data-action="one-click"]');
+    const sendPopBtn = pop?.querySelector('[data-action="send-pop"]');
+    if (!popTa || !oneClickBtn || !sendPopBtn) return;
+
+    const hasInput = Boolean(popTa.value.trim() || state.pendingImages.length > 0);
+    oneClickBtn.classList.toggle('bwkk-hidden', hasInput);
+    sendPopBtn.disabled = !hasInput;
+    sendPopBtn.classList.toggle('bwkk-btn-primary', hasInput);
+    sendPopBtn.classList.toggle('bwkk-btn-grow', hasInput);
+    sendPopBtn.classList.toggle('bwkk-btn-lg', hasInput);
   }
 
   function getActiveAssistantTurn() {
@@ -230,20 +410,25 @@
   }
 
   function submitQuestion(rawPrompt, { resetHistory = false } = {}) {
-    const prompt = String(rawPrompt || '').trim();
+    const images = state.pendingImages.slice();
+    const prompt = String(rawPrompt || '').trim() || (images.length > 0 ? '请帮我看看这张图片。' : '');
     if (!prompt || state.busy) return;
 
     const selection = state.selectionText || '';
     state.selectionText = '';
+    state.pendingImages = [];
     state.mode = 'dialog';
     state.settingsOpen = false;
+    state.historyOpen = false;
     state.busy = true;
 
     if (resetHistory) {
       state.turns = [];
+      state.sessionId = newSessionId();
     }
 
-    state.turns.push({ role: 'user', text: prompt });
+    const thumbs = images.map((img) => img.thumbUrl || img.dataUrl);
+    state.turns.push({ role: 'user', text: prompt, thumbs });
     state.turns.push({
       role: 'assistant',
       text: '',
@@ -255,13 +440,22 @@
     });
 
     render();
+    persistCurrentSession();
+
+    const uiToggle = shadow?.querySelector('[data-ui-toggle]');
+    const allowPageUiActions = uiToggle
+      ? Boolean(uiToggle.checked)
+      : state.config?.allowPageUiActions !== false;
 
     const port = ensurePort();
     port.postMessage({
       type: 'ask',
       prompt,
       selection,
+      images: images.map((i) => ({ dataUrl: i.dataUrl })),
+      allowPageUiActions,
       resetHistory,
+      sessionId: state.sessionId,
     });
   }
 
@@ -285,9 +479,27 @@
 
   function openDialog() {
     state.mode = 'dialog';
+    state.settingsOpen = false;
     render();
     const ta = shadow?.querySelector('.bwkk-foot-input');
     if (ta) ta.focus();
+  }
+
+  function closeSettingsToPrevious() {
+    state.settingsOpen = false;
+    if (state.turns.length > 0) {
+      state.mode = 'dialog';
+    } else if (state.settingsReturnMode === 'popover') {
+      state.mode = 'popover';
+    } else {
+      state.mode = 'dialog';
+    }
+    render();
+    if (state.mode === 'dialog') {
+      shadow?.querySelector('.bwkk-foot-input')?.focus();
+    } else if (state.mode === 'popover') {
+      shadow?.querySelector('.bwkk-pop-textarea')?.focus();
+    }
   }
 
   function updateFabVisibility() {
@@ -350,23 +562,28 @@
     if (!pill) return;
 
     const disc = state.discovery;
+    const uiEnabled = state.config ? state.config.allowPageUiActions !== false : true;
     if (!disc) {
       pill.className = 'bwkk-status-pill';
-      pill.textContent = 'WebMCP 探测中…';
+      pill.textContent = '页面探测中…';
     } else if (disc.count > 0) {
       pill.className = 'bwkk-status-pill is-webmcp';
-      pill.textContent = `WebMCP · ${disc.count} 工具 · 就绪 ${disc.readiness?.score ?? 0}`;
+      pill.textContent = `WebMCP · ${disc.count} 工具${uiEnabled ? ' · 可直操界面' : ''}`;
+    } else if (uiEnabled) {
+      pill.className = 'bwkk-status-pill is-webmcp';
+      pill.textContent = '直接操作界面模式';
     } else {
       pill.className = 'bwkk-status-pill';
-      pill.textContent = '正文降级模式 (0 工具)';
+      pill.textContent = '正文只读模式 (0 工具)';
     }
 
     if (drawer) {
       drawer.classList.toggle('bwkk-hidden', !state.toolsOpen);
       if (state.toolsOpen) {
         if (!disc || disc.count === 0) {
-          drawer.innerHTML =
-            '<div style="color:var(--text-muted)">当前页面未检测到 W3C WebMCP 站点工具，已启用正文降级策略。</div>';
+          drawer.innerHTML = uiEnabled
+            ? '<div style="color:var(--text-muted)">当前页面未声明 WebMCP 站点工具，已自动启用<strong>通用界面直操（点击 / 输入 / 下拉 / 滚动）</strong>与正文读取。</div>'
+            : '<div style="color:var(--text-muted)">当前页面未检测到 W3C WebMCP 站点工具，已启用正文只读模式。</div>';
         } else {
           drawer.innerHTML = disc.tools
             .map((t) => {
@@ -434,8 +651,12 @@
 
     const confirmHtml = turn.confirm
       ? `<div class="bwkk-confirm-card">
-           <div><strong>确认执行破坏性 WebMCP 工具</strong></div>
-           <div>工具 <code>${escapeHtml(turn.confirm.tool)}</code> 声明了 <code>destructiveHint: true</code>。</div>
+           <div><strong>确认执行破坏性或敏感操作</strong></div>
+           <div>${
+             turn.confirm.annotations?.reason
+               ? escapeHtml(turn.confirm.annotations.reason)
+               : `工具 <code>${escapeHtml(turn.confirm.tool)}</code> 声明了 <code>destructiveHint: true</code>。`
+           }</div>
            <pre class="bwkk-trace-json">${escapeHtml(JSON.stringify(turn.confirm.args || {}, null, 2))}</pre>
            <div class="bwkk-confirm-actions">
              <button type="button" class="bwkk-btn bwkk-btn-danger" data-confirm-id="${escapeHtml(
@@ -480,13 +701,69 @@
     feed.innerHTML = state.turns
       .map((turn, idx) => {
         if (turn.role === 'user') {
-          return `<div class="bwkk-msg-user">${escapeHtml(turn.text)}</div>`;
+          const imgsHtml = Array.isArray(turn.thumbs) && turn.thumbs.length
+            ? `<div class="bwkk-msg-imgs">${turn.thumbs
+                .map((u) => `<img src="${escapeHtml(u)}" alt="附带图片">`)
+                .join('')}</div>`
+            : '';
+          return `<div class="bwkk-msg-user">${imgsHtml}<div>${escapeHtml(turn.text)}</div></div>`;
         }
         return `<div class="bwkk-msg-assistant" data-turn-idx="${idx}">${buildAssistantHtml(turn, idx)}</div>`;
       })
       .join('');
 
     feed.scrollTop = feed.scrollHeight;
+  }
+
+  function formatTime(ts) {
+    if (!ts) return '';
+    try {
+      const d = new Date(ts);
+      return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(
+        d.getHours()
+      ).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    } catch {
+      return '';
+    }
+  }
+
+  function renderHistoryDrawer() {
+    const drawer = shadow?.querySelector('.bwkk-history-drawer');
+    if (!drawer) return;
+    drawer.classList.toggle('bwkk-hidden', !state.historyOpen);
+    if (!state.historyOpen) return;
+
+    const list = state.sessions || [];
+    if (list.length === 0) {
+      drawer.innerHTML = `
+        <div class="bwkk-history-head"><span>自动保存的对话记录</span></div>
+        <div style="color:var(--text-muted)">暂无已保存对话。每次提问与回答会自动保存在本地扩展存储中。</div>
+      `;
+      return;
+    }
+
+    drawer.innerHTML = `
+      <div class="bwkk-history-head">
+        <span>已保存对话（${list.length} 条）</span>
+        <button type="button" class="bwkk-link-btn" data-action="clear-history">清空全部</button>
+      </div>
+      ${list
+        .map(
+          (s) => `
+          <div class="bwkk-history-item ${s.id === state.sessionId ? 'is-active' : ''}" data-load-session="${escapeHtml(
+            s.id
+          )}">
+            <div class="bwkk-history-meta">
+              <div class="bwkk-history-title">${escapeHtml(s.title || s.url || '未命名页面')}</div>
+              <div class="bwkk-history-sub">${escapeHtml(formatTime(s.updatedAt))} · ${escapeHtml(
+            s.preview || ''
+          )}</div>
+            </div>
+            <button type="button" class="bwkk-icon-btn" data-del-session="${escapeHtml(s.id)}" title="删除此记录">×</button>
+          </div>`
+        )
+        .join('')}
+    `;
   }
 
   function renderActiveAssistantTurn() {
@@ -520,6 +797,8 @@
     setVal('[data-cfg="model"]', cfg.model || 'deepseek-chat');
     setVal('[data-cfg="systemPrompt"]', cfg.systemPrompt || '');
     setChk('[data-cfg="autoFallbackPageText"]', cfg.autoFallbackPageText);
+    setChk('[data-cfg="allowPageUiActions"]', cfg.allowPageUiActions);
+    setChk('[data-cfg="autoSaveSessions"]', cfg.autoSaveSessions);
     setChk('[data-cfg="requireConfirmDestructive"]', cfg.requireConfirmDestructive);
   }
 
@@ -532,6 +811,8 @@
       model: getVal('[data-cfg="model"]').trim() || 'deepseek-chat',
       systemPrompt: getVal('[data-cfg="systemPrompt"]'),
       autoFallbackPageText: getChk('[data-cfg="autoFallbackPageText"]'),
+      allowPageUiActions: getChk('[data-cfg="allowPageUiActions"]'),
+      autoSaveSessions: getChk('[data-cfg="autoSaveSessions"]'),
       requireConfirmDestructive: getChk('[data-cfg="requireConfirmDestructive"]'),
     };
   }
@@ -546,6 +827,9 @@
     updateFabVisibility();
     pop.classList.toggle('bwkk-hidden', state.mode !== 'popover');
     dlg.classList.toggle('bwkk-hidden', state.mode !== 'dialog');
+    syncUiActionToggles();
+    renderPendingImages();
+    syncVisionWarnings();
 
     if (state.mode === 'fab') {
       applyFabPosition(fab);
@@ -557,9 +841,11 @@
         : '';
       const noKeyBanner = pop.querySelector('.bwkk-pop-nokey');
       noKeyBanner.classList.toggle('bwkk-hidden', Boolean(state.config?.apiKey));
+      syncPopoverButtons();
     } else if (state.mode === 'dialog') {
       applyDialogGeometry(dlg);
       renderHeaderStatus();
+      renderHistoryDrawer();
 
       const body = dlg.querySelector('.bwkk-dlg-body');
       const settingsPanel = dlg.querySelector('.bwkk-settings');
@@ -578,6 +864,16 @@
       const stopBtn = dlg.querySelector('.bwkk-stop-btn');
       sendBtn.classList.toggle('bwkk-hidden', state.busy);
       stopBtn.classList.toggle('bwkk-hidden', !state.busy);
+
+      const settingsBtn = dlg.querySelector('[data-action="toggle-settings"]');
+      if (settingsBtn) {
+        settingsBtn.classList.toggle('is-active', state.settingsOpen);
+        settingsBtn.title = state.settingsOpen ? '返回当前对话' : 'DeepSeek API 设置';
+      }
+      const historyBtn = dlg.querySelector('[data-action="toggle-history"]');
+      if (historyBtn) {
+        historyBtn.classList.toggle('is-active', state.historyOpen);
+      }
     }
   }
 
@@ -729,6 +1025,7 @@
         <div class="bwkk-pop-head">
           <div class="bwkk-pop-title">帮我看看 · jiaxiang666</div>
           <div>
+            <button type="button" class="bwkk-icon-btn" data-action="open-history" title="查看已保存对话">🕒</button>
             <button type="button" class="bwkk-icon-btn" data-action="open-settings" title="DeepSeek API 设置">⚙</button>
             <button type="button" class="bwkk-icon-btn" data-action="close-popover" title="关闭">×</button>
           </div>
@@ -738,7 +1035,21 @@
           <button type="button" class="bwkk-link-btn" data-action="open-settings">去配置</button>
         </div>
         <div class="bwkk-chip-wrap"></div>
-        <textarea class="bwkk-textarea bwkk-pop-textarea" placeholder="输入想问当前页面的问题（Enter 发送，Shift+Enter 换行）…"></textarea>
+        <textarea class="bwkk-textarea bwkk-pop-textarea" placeholder="输入问题（可 Ctrl+V 粘贴或拖入图片，Enter 发送）…"></textarea>
+        <div class="bwkk-img-strip bwkk-hidden"></div>
+        <div class="bwkk-vision-warn bwkk-hidden">
+          注意：DeepSeek 官方 <code>deepseek-chat</code> / <code>deepseek-reasoner</code> 暂为纯文本模型，发送图片需在设置中切换支持视觉的 OpenAI 兼容模型与 Base URL。
+        </div>
+        <div class="bwkk-inline-bar">
+          <label class="bwkk-inline-toggle" title="关闭后仅读取正文或调用 WebMCP，不点击/输入页面元素">
+            <input type="checkbox" data-ui-toggle="1" checked>
+            <span>允许直接操作界面</span>
+          </label>
+          <div class="bwkk-media-btns">
+            <button type="button" class="bwkk-mini-btn" data-action="pick-image" title="选择图片文件">🖼️ 图片</button>
+            <button type="button" class="bwkk-mini-btn" data-action="capture-tab" title="截取当前网页画面">📷 截屏</button>
+          </div>
+        </div>
         <div class="bwkk-pop-actions">
           <button type="button" class="bwkk-btn bwkk-btn-primary bwkk-btn-grow" data-action="one-click">✨ 一键帮我看看</button>
           <button type="button" class="bwkk-btn" data-action="send-pop" disabled>发送问题</button>
@@ -752,6 +1063,7 @@
             <button type="button" class="bwkk-status-pill" data-action="toggle-tools" title="查看已发现的 WebMCP 工具">WebMCP</button>
           </div>
           <div class="bwkk-dlg-actions">
+            <button type="button" class="bwkk-icon-btn" data-action="toggle-history" title="已保存对话历史">🕒</button>
             <button type="button" class="bwkk-icon-btn" data-action="cycle-size" title="切换窗口尺寸">⤢</button>
             <button type="button" class="bwkk-icon-btn" data-action="toggle-settings" title="DeepSeek API 设置">⚙</button>
             <button type="button" class="bwkk-icon-btn" data-action="new-chat" title="新对话 / 回到提问栏">＋</button>
@@ -761,10 +1073,15 @@
         </div>
 
         <div class="bwkk-tools-drawer bwkk-hidden"></div>
+        <div class="bwkk-history-drawer bwkk-hidden"></div>
 
         <div class="bwkk-dlg-body"></div>
 
         <div class="bwkk-settings bwkk-hidden">
+          <div class="bwkk-settings-head">
+            <button type="button" class="bwkk-btn" data-action="close-settings">← 返回当前对话</button>
+            <span>API 与策略设置</span>
+          </div>
           <div class="bwkk-field">
             <label>DeepSeek API Key</label>
             <input type="password" class="bwkk-input" data-cfg="apiKey" placeholder="sk-..." autocomplete="off">
@@ -774,7 +1091,7 @@
             <input type="text" class="bwkk-input" data-cfg="baseUrl" placeholder="https://api.deepseek.com">
           </div>
           <div class="bwkk-field">
-            <label>模型名称（支持 deepseek-chat / deepseek-reasoner 或自定义）</label>
+            <label>模型名称（支持 deepseek-chat / deepseek-reasoner 或自定义视觉模型）</label>
             <input type="text" class="bwkk-input" data-cfg="model" list="bwkk-model-list" placeholder="deepseek-chat">
             <datalist id="bwkk-model-list">
               <option value="deepseek-chat"></option>
@@ -790,22 +1107,48 @@
             <span>无 WebMCP 工具时自动降级读取页面正文</span>
           </label>
           <label class="bwkk-check">
+            <input type="checkbox" data-cfg="allowPageUiActions" checked>
+            <span>允许直接操作网页界面（点击/填写/滚动，无需 WebMCP）</span>
+          </label>
+          <label class="bwkk-check">
+            <input type="checkbox" data-cfg="autoSaveSessions" checked>
+            <span>自动保存对话历史（chrome.storage.local，刷新自动恢复）</span>
+          </label>
+          <label class="bwkk-check">
             <input type="checkbox" data-cfg="requireConfirmDestructive" checked>
-            <span>调用破坏性工具（destructiveHint:true）前人工确认</span>
+            <span>执行破坏性或敏感操作（删除/支付等）前人工确认</span>
           </label>
           <div class="bwkk-pop-actions">
             <button type="button" class="bwkk-btn bwkk-btn-primary" data-action="save-settings">保存设置</button>
             <button type="button" class="bwkk-btn" data-action="test-settings">测试连接</button>
-            <button type="button" class="bwkk-btn" data-action="toggle-settings">返回对话</button>
+            <button type="button" class="bwkk-btn" data-action="close-settings">返回当前对话</button>
           </div>
           <div class="bwkk-settings-status"></div>
         </div>
 
         <div class="bwkk-dlg-foot">
-          <textarea class="bwkk-foot-input" rows="1" placeholder="继续追问…（Enter 发送，Shift+Enter 换行）"></textarea>
-          <button type="button" class="bwkk-btn bwkk-btn-primary bwkk-send-btn">发送</button>
-          <button type="button" class="bwkk-btn bwkk-btn-danger bwkk-stop-btn bwkk-hidden">停止</button>
+          <div class="bwkk-img-strip bwkk-hidden"></div>
+          <div class="bwkk-vision-warn bwkk-hidden">
+            注意：DeepSeek 官方文本模型不支持图片，请切换支持视觉的模型/接口后再发送图片。
+          </div>
+          <div class="bwkk-inline-bar">
+            <label class="bwkk-inline-toggle">
+              <input type="checkbox" data-ui-toggle="1" checked>
+              <span>允许直接操作界面</span>
+            </label>
+            <div class="bwkk-media-btns">
+              <button type="button" class="bwkk-mini-btn" data-action="pick-image" title="选择图片文件">🖼️ 图片</button>
+              <button type="button" class="bwkk-mini-btn" data-action="capture-tab" title="截取当前网页画面">📷 截屏</button>
+            </div>
+          </div>
+          <div class="bwkk-foot-row">
+            <textarea class="bwkk-foot-input" rows="1" placeholder="继续追问…（支持粘贴/拖入图片，Enter 发送）"></textarea>
+            <button type="button" class="bwkk-btn bwkk-btn-primary bwkk-send-btn">发送</button>
+            <button type="button" class="bwkk-btn bwkk-btn-danger bwkk-stop-btn bwkk-hidden">停止</button>
+          </div>
         </div>
+
+        <input type="file" accept="image/*" multiple class="bwkk-file-input bwkk-hidden">
 
         <div class="bwkk-resize-r" data-resize="r"></div>
         <div class="bwkk-resize-l" data-resize="l"></div>
@@ -822,22 +1165,22 @@
     const pop = shadow.querySelector('.bwkk-popover');
     const dlg = shadow.querySelector('.bwkk-dialog');
     const popTa = pop.querySelector('.bwkk-pop-textarea');
-    const sendPopBtn = pop.querySelector('[data-action="send-pop"]');
     const footInput = dlg.querySelector('.bwkk-foot-input');
+    const fileInput = shadow.querySelector('.bwkk-file-input');
 
     setupFabDrag(fab);
     setupDialogDragAndResize(dlg);
 
     popTa.addEventListener('input', () => {
-      sendPopBtn.disabled = !popTa.value.trim();
+      syncPopoverButtons();
     });
     popTa.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
-        if (popTa.value.trim()) {
+        if (popTa.value.trim() || state.pendingImages.length > 0) {
           const q = popTa.value;
           popTa.value = '';
-          sendPopBtn.disabled = true;
+          syncPopoverButtons();
           submitQuestion(q, { resetHistory: true });
         }
       }
@@ -846,7 +1189,7 @@
     footInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
-        if (footInput.value.trim() && !state.busy) {
+        if ((footInput.value.trim() || state.pendingImages.length > 0) && !state.busy) {
           const q = footInput.value;
           footInput.value = '';
           submitQuestion(q, { resetHistory: false });
@@ -854,9 +1197,95 @@
       }
     });
 
+    const handlePaste = (e) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      const files = [];
+      for (const item of items) {
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const f = item.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+      if (files.length > 0) {
+        e.preventDefault();
+        handleImageFiles(files);
+      }
+    };
+    popTa.addEventListener('paste', handlePaste);
+    footInput.addEventListener('paste', handlePaste);
+
+    for (const dropZone of [pop, dlg]) {
+      dropZone.addEventListener('dragover', (e) => {
+        if (e.dataTransfer?.types?.includes('Files')) {
+          e.preventDefault();
+          dropZone.classList.add('bwkk-drop-active');
+        }
+      });
+      dropZone.addEventListener('dragleave', () => {
+        dropZone.classList.remove('bwkk-drop-active');
+      });
+      dropZone.addEventListener('drop', (e) => {
+        dropZone.classList.remove('bwkk-drop-active');
+        if (e.dataTransfer?.files?.length) {
+          const hasImg = Array.from(e.dataTransfer.files).some((f) => f.type.startsWith('image/'));
+          if (hasImg) {
+            e.preventDefault();
+            handleImageFiles(e.dataTransfer.files);
+          }
+        }
+      });
+    }
+
+    fileInput.addEventListener('change', () => {
+      if (fileInput.files?.length) {
+        handleImageFiles(fileInput.files);
+        fileInput.value = '';
+      }
+    });
+
+    shadow.addEventListener('change', (e) => {
+      const target = e.target;
+      if (target && target.hasAttribute('data-ui-toggle')) {
+        const allowPageUiActions = Boolean(target.checked);
+        state.config = { ...(state.config || {}), allowPageUiActions };
+        syncUiActionToggles();
+        renderHeaderStatus();
+        ensurePort().postMessage({ type: 'save_config', patch: { allowPageUiActions } });
+      }
+    });
+
+    shadow.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && state.settingsOpen) {
+        e.preventDefault();
+        closeSettingsToPrevious();
+      }
+    });
+
     shadow.addEventListener('click', async (e) => {
+      const historyRow = e.target.closest('.bwkk-history-item');
+      if (historyRow && !e.target.closest('[data-del-session]')) {
+        const sid = historyRow.getAttribute('data-load-session');
+        if (sid) ensurePort().postMessage({ type: 'load_session', sessionId: sid });
+        return;
+      }
+
       const btn = e.target.closest('button');
       if (!btn) return;
+
+      if (btn.hasAttribute('data-del-img')) {
+        removePendingImage(btn.getAttribute('data-del-img'));
+        return;
+      }
+
+      if (btn.hasAttribute('data-del-session')) {
+        e.stopPropagation();
+        ensurePort().postMessage({
+          type: 'delete_session',
+          sessionId: btn.getAttribute('data-del-session'),
+        });
+        return;
+      }
 
       if (btn.hasAttribute('data-clear-sel')) {
         state.selectionText = '';
@@ -898,7 +1327,7 @@
       }
 
       if (btn.classList.contains('bwkk-send-btn')) {
-        if (footInput.value.trim() && !state.busy) {
+        if ((footInput.value.trim() || state.pendingImages.length > 0) && !state.busy) {
           const q = footInput.value;
           footInput.value = '';
           submitQuestion(q, { resetHistory: false });
@@ -917,32 +1346,69 @@
       if (action === 'close-popover') {
         state.mode = 'fab';
         render();
+      } else if (action === 'pick-image') {
+        fileInput.click();
+      } else if (action === 'capture-tab') {
+        ensurePort().postMessage({ type: 'capture_tab' });
       } else if (action === 'one-click') {
         popTa.value = '';
-        sendPopBtn.disabled = true;
+        syncPopoverButtons();
         submitQuestion(ONE_CLICK_PROMPT, { resetHistory: true });
       } else if (action === 'send-pop') {
-        if (popTa.value.trim()) {
+        if (popTa.value.trim() || state.pendingImages.length > 0) {
           const q = popTa.value;
           popTa.value = '';
-          sendPopBtn.disabled = true;
+          syncPopoverButtons();
           submitQuestion(q, { resetHistory: true });
         }
+      } else if (action === 'open-history') {
+        state.mode = 'dialog';
+        state.historyOpen = true;
+        state.toolsOpen = false;
+        state.settingsOpen = false;
+        ensurePort().postMessage({ type: 'list_sessions' });
+        render();
+      } else if (action === 'toggle-history') {
+        state.settingsOpen = false;
+        state.historyOpen = !state.historyOpen;
+        if (state.historyOpen) {
+          state.toolsOpen = false;
+          ensurePort().postMessage({ type: 'list_sessions' });
+        }
+        render();
+      } else if (action === 'clear-history') {
+        ensurePort().postMessage({ type: 'clear_sessions' });
       } else if (action === 'open-settings') {
+        state.settingsReturnMode = state.turns.length > 0 ? 'dialog' : 'popover';
         state.mode = 'dialog';
         state.settingsOpen = true;
+        state.historyOpen = false;
+        state.toolsOpen = false;
         ensurePort().postMessage({ type: 'get_config' });
         render();
       } else if (action === 'toggle-settings') {
-        state.settingsOpen = !state.settingsOpen;
-        if (state.settingsOpen) ensurePort().postMessage({ type: 'get_config' });
-        render();
-      } else if (action === 'toggle-tools') {
-        state.toolsOpen = !state.toolsOpen;
-        if (state.toolsOpen && !state.discovery) {
-          ensurePort().postMessage({ type: 'discover_only' });
+        if (state.settingsOpen) {
+          closeSettingsToPrevious();
+        } else {
+          state.settingsReturnMode = 'dialog';
+          state.settingsOpen = true;
+          state.historyOpen = false;
+          state.toolsOpen = false;
+          ensurePort().postMessage({ type: 'get_config' });
+          render();
         }
-        renderHeaderStatus();
+      } else if (action === 'close-settings') {
+        closeSettingsToPrevious();
+      } else if (action === 'toggle-tools') {
+        state.settingsOpen = false;
+        state.toolsOpen = !state.toolsOpen;
+        if (state.toolsOpen) {
+          state.historyOpen = false;
+          if (!state.discovery) {
+            ensurePort().postMessage({ type: 'discover_only' });
+          }
+        }
+        render();
       } else if (action === 'cycle-size') {
         state.presetIdx = (state.presetIdx + 1) % SIZE_PRESETS.length;
         const p = SIZE_PRESETS[state.presetIdx];
@@ -955,13 +1421,22 @@
       } else if (action === 'new-chat') {
         ensurePort().postMessage({ type: 'clear' });
         state.turns = [];
+        state.sessionId = newSessionId();
+        state.historyOpen = false;
+        state.settingsOpen = false;
         openPopover();
       } else if (action === 'minimize') {
         state.mode = 'fab';
         render();
       } else if (action === 'close-dialog') {
+        if (state.settingsOpen) {
+          closeSettingsToPrevious();
+          return;
+        }
         ensurePort().postMessage({ type: 'clear' });
         state.turns = [];
+        state.sessionId = newSessionId();
+        state.historyOpen = false;
         state.mode = 'fab';
         render();
       } else if (action === 'save-settings') {
@@ -986,6 +1461,9 @@
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area === 'local' && changes[CONFIG_STORAGE_KEY]) {
         state.config = changes[CONFIG_STORAGE_KEY].newValue;
+        syncUiActionToggles();
+        syncVisionWarnings();
+        renderHeaderStatus();
         updateFabVisibility();
       }
     });
@@ -1004,6 +1482,10 @@
 
     window.addEventListener('resize', () => render());
     render();
+    if (!state.restoredOnce && state.config?.autoSaveSessions !== false) {
+      state.restoredOnce = true;
+      ensurePort().postMessage({ type: 'restore_for_url', url: location.href });
+    }
   }
 
   mount();

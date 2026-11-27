@@ -5,6 +5,28 @@ export function buildChatUrl(baseUrl) {
   return `${base}/chat/completions`;
 }
 
+export function isTextOnlyDeepSeekModel(config) {
+  const base = normalizeBaseUrl(config?.baseUrl).toLowerCase();
+  const model = String(config?.model || '').trim().toLowerCase();
+  return base.includes('api.deepseek.com') && /^deepseek-(chat|reasoner|coder)/.test(model);
+}
+
+export function buildUserMessageContent(text, images = []) {
+  const list = Array.isArray(images)
+    ? images.filter((img) => img && typeof img.dataUrl === 'string' && img.dataUrl.startsWith('data:image/'))
+    : [];
+  const promptText = String(text || '');
+  if (list.length === 0) return promptText;
+
+  return [
+    { type: 'text', text: promptText || '请帮我看看这张图片。' },
+    ...list.map((img) => ({
+      type: 'image_url',
+      image_url: { url: img.dataUrl },
+    })),
+  ];
+}
+
 export function prepareMessagesForRequest(history = [], { keepReasoningInCurrentTurn = true } = {}) {
   let lastUserIdx = -1;
   for (let i = history.length - 1; i >= 0; i--) {
@@ -95,7 +117,12 @@ export async function streamChatCompletion({
     } catch {
       detail = res.statusText || '';
     }
-    const err = new Error(`HTTP ${res.status}: ${detail.slice(0, 400)}`);
+    const isVisionUnsupported =
+      res.status === 400 && /(image_url|vision|multimodal|unknown variant)/i.test(detail);
+    const msg = isVisionUnsupported
+      ? `当前模型/接口不支持图片输入（DeepSeek 官方 deepseek-chat/reasoner 为纯文本模型，请切换支持视觉的 OpenAI 兼容模型与 Base URL）。原始错误：${detail.slice(0, 240)}`
+      : `HTTP ${res.status}: ${detail.slice(0, 400)}`;
+    const err = new Error(msg);
     err.status = res.status;
     throw err;
   }

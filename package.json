@@ -1,6 +1,6 @@
 {
   "name": "look-for-me",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "private": false,
   "type": "module",
   "author": "jiaxiang666",
@@ -9,6 +9,6 @@
   "description": "by jiaxiang666 · 基于 dsh-webmcp 策略的独立浏览器扩展：支持独立配置 DeepSeek API、W3C WebMCP 工具发现与调用、网页正文降级及可调大小悬浮对话窗。",
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "check": "node --check src/background.js src/content.js src/popup.js src/shared/config.js src/shared/markdown.js src/webmcp/page-agent.js src/webmcp/strategy.js src/llm/deepseek.js"
+    "check": "node --check src/background.js src/content.js src/popup.js src/shared/config.js src/shared/markdown.js src/shared/sessions.js src/webmcp/page-agent.js src/webmcp/strategy.js src/llm/deepseek.js"
   }
 }

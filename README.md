@@ -2,11 +2,23 @@
 
 **作者 / 署名：`jiaxiang666`** · 基于 [`T-Markus-Liang/dsh-webmcp`](https://github.com/T-Markus-Liang/dsh-webmcp) 策略构建的独立 Chrome / Edge（Manifest V3）浏览器扩展。无需运行本地 Node/Playwright 进程，直接在当前浏览器标签页中发现并调用网站暴露的 W3C WebMCP 工具，并配合独立可配置的 DeepSeek API 生成回答与支持多轮追问。
 
-> 直接使用：前往 [Releases](https://github.com/jiaxiang666/look-for-me-/releases) 下载最新 `look-for-me-v1.0.0.zip` 解压加载即可。
+> 直接使用：前往 [Releases](https://github.com/jiaxiang666/look-for-me-/releases) 下载最新 `look-for-me-v1.2.0.zip` 解压加载即可。
 
 ## 核心特性
 
-1. **完整移植 `dsh-webmcp` 策略**
+1. **智能提问栏与图片输入（v1.2.0 新增）**
+   - **动态发送按钮**：输入问题或附带图片后自动隐藏「一键帮我看看」，将「发送问题」放大为主按钮。
+   - **内联界面操作开关**：在提问栏与对话窗底部直接勾选「允许直接操作界面」，随时切换只读解答与页面交互模式。
+   - **图片粘贴 / 拖拽 / 截屏**：支持 `Ctrl+V` 粘贴图片、拖拽图片、选图或一键截取当前网页；自动检测模型视觉能力（DeepSeek 官方 `deepseek-chat` / `deepseek-reasoner` 为纯文本模型，发送图片时需配合支持视觉的 OpenAI 兼容模型与 Base URL）。
+   - **对话自动保存**：基于 `chrome.storage.local` 自动持久化各页面会话，刷新或重开页面自动恢复上下文，支持点击 `🕒` 切换/管理历史记录。
+
+2. **直接操作任意网页界面（无需 WebMCP，v1.1.0 新增）**
+   - 即使目标网站未实现 W3C WebMCP 协议，也可通过内置 DOM 自动化工具链直接交互：
+     - `page_inspect_ui`：扫描页面可交互元素（按钮、链接、输入框、代码编辑器、下拉框等，自动忽略扩展自身 UI 并掩码密码框）。
+     - `page_click` / `page_fill` / `page_select` / `page_scroll` / `page_press_key`：支持点击（带高亮提示）、React/Vue 原生输入、Monaco / CodeMirror / `contenteditable` 填写、下拉选项切换、页面滚动与键盘快捷键。
+   - **敏感操作拦截**：点击「删除 / 支付 / 注销」等敏感按钮时自动触发人工确认弹窗。
+
+2. **完整移植 `dsh-webmcp` 策略**
    - **5 层 WebMCP 探测**：按优先级扫描 `navigator.modelContext`、`document.modelContext`、`window.webmcp`、`form[data-webmcp-tool]` 与 `/.well-known/webmcp` / `/.well-known/mcp.json`。
    - **页面内真实调用**：支持 `execute`、函数工具、`executeToolByName`、`window.webmcp.callTool` 与声明式表单提交，并自动检测缺失必填参数（`argsWarning`）。
    - **破坏性操作确认闸**：工具标注 `annotations.destructiveHint: true` 时，由扩展宿主侧强制拦截并在对话窗中弹出「允许执行 / 拒绝」确认卡片。
@@ -25,7 +37,7 @@
 
 ## 安装与使用（Chrome / Edge）
 
-1. 从 [Releases](https://github.com/jiaxiang666/look-for-me-/releases) 下载 `look-for-me-v1.0.0.zip` 并解压（或直接克隆本仓库）。
+1. 从 [Releases](https://github.com/jiaxiang666/look-for-me-/releases) 下载 `look-for-me-v1.2.0.zip` 并解压（或直接克隆本仓库）。
 2. 打开 `chrome://extensions/`（或 Edge 的 `edge://extensions/`）。
 3. 打开右上角 **开发者模式（Developer mode）**。
 4. 点击 **加载已解压的扩展程序（Load unpacked）**，选择解压后的目录。

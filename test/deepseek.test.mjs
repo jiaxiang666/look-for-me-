@@ -3,8 +3,32 @@ import assert from 'node:assert/strict';
 import {
   buildChatUrl,
   prepareMessagesForRequest,
+  isTextOnlyDeepSeekModel,
+  buildUserMessageContent,
   streamChatCompletion,
 } from '../src/llm/deepseek.js';
+
+test('isTextOnlyDeepSeekModel and buildUserMessageContent handle vision vs text models', () => {
+  assert.equal(
+    isTextOnlyDeepSeekModel({ baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' }),
+    true
+  );
+  assert.equal(
+    isTextOnlyDeepSeekModel({ baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-reasoner' }),
+    true
+  );
+  assert.equal(
+    isTextOnlyDeepSeekModel({ baseUrl: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o' }),
+    false
+  );
+
+  assert.equal(buildUserMessageContent('纯文本问题', []), '纯文本问题');
+  const multi = buildUserMessageContent('看图', [{ dataUrl: 'data:image/jpeg;base64,AAA' }]);
+  assert.equal(Array.isArray(multi), true);
+  assert.equal(multi[0].type, 'text');
+  assert.equal(multi[1].type, 'image_url');
+  assert.equal(multi[1].image_url.url, 'data:image/jpeg;base64,AAA');
+});
 
 test('buildChatUrl handles trailing slashes and /v1 cleanly', () => {
   assert.equal(buildChatUrl('https://api.deepseek.com'), 'https://api.deepseek.com/chat/completions');

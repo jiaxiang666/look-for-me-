@@ -153,6 +153,23 @@
   color: var(--text);
 }
 
+.bwkk-icon-btn.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.bwkk-settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
 .bwkk-chip {
   display: inline-flex;
   align-items: center;
@@ -761,4 +778,206 @@
   width: 14px;
   height: 14px;
   cursor: nesw-resize;
+}
+
+/* Enlarged primary send CTA */
+.bwkk-btn-lg {
+  height: 38px;
+  font-size: 13.5px;
+  box-shadow: 0 6px 16px rgba(79, 70, 229, 0.28);
+}
+
+/* Inline controls bar (direct UI toggle + image attach / capture) */
+.bwkk-inline-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bwkk-inline-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.bwkk-inline-toggle input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.bwkk-media-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bwkk-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 25px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.bwkk-mini-btn:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+/* Image preview strip */
+.bwkk-img-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bwkk-img-thumb {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+}
+
+.bwkk-img-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.bwkk-img-del {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 16px;
+  height: 16px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.72);
+  color: #ffffff;
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+  padding: 0;
+  cursor: pointer;
+}
+
+.bwkk-msg-imgs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.bwkk-msg-imgs img {
+  max-width: 120px;
+  max-height: 90px;
+  border-radius: 7px;
+  object-fit: cover;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.bwkk-vision-warn {
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+/* Dialog footer stacked with toolbar */
+.bwkk-dlg-foot {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+}
+
+.bwkk-foot-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+/* History drawer */
+.bwkk-history-drawer {
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-soft);
+  padding: 8px 12px;
+  max-height: 220px;
+  overflow-y: auto;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bwkk-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.bwkk-history-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.bwkk-history-item:hover {
+  border-color: var(--accent);
+}
+
+.bwkk-history-item.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.bwkk-history-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.bwkk-history-title {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bwkk-history-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bwkk-drop-active {
+  outline: 2px dashed var(--accent);
+  outline-offset: -3px;
 }

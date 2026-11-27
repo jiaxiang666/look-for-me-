@@ -14,9 +14,11 @@ function readForm() {
     baseUrl: $('baseUrl').value.trim(),
     model: $('model').value.trim() || 'deepseek-chat',
     systemPrompt: $('systemPrompt').value,
-    maxToolSteps: Number($('maxToolSteps').value) || 6,
+    maxToolSteps: Number($('maxToolSteps').value) || 10,
     maxResultChars: Number($('maxResultChars').value) || 12000,
     autoFallbackPageText: $('autoFallbackPageText').checked,
+    allowPageUiActions: $('allowPageUiActions').checked,
+    autoSaveSessions: $('autoSaveSessions').checked,
     requireConfirmDestructive: $('requireConfirmDestructive').checked,
     floatingButtonEnabled: $('floatingButtonEnabled').checked,
   };
@@ -30,6 +32,8 @@ function fillForm(cfg) {
   $('maxToolSteps').value = cfg.maxToolSteps;
   $('maxResultChars').value = cfg.maxResultChars;
   $('autoFallbackPageText').checked = cfg.autoFallbackPageText !== false;
+  $('allowPageUiActions').checked = cfg.allowPageUiActions !== false;
+  $('autoSaveSessions').checked = cfg.autoSaveSessions !== false;
   $('requireConfirmDestructive').checked = cfg.requireConfirmDestructive !== false;
   $('floatingButtonEnabled').checked = cfg.floatingButtonEnabled !== false;
 }

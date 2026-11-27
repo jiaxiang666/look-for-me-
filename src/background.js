@@ -6,12 +6,23 @@ import {
   truncateToolResult,
   computeReadiness,
   diffManifests,
+  isSensitiveUiTarget,
 } from './webmcp/strategy.js';
 import {
   streamChatCompletion,
   prepareMessagesForRequest,
+  buildUserMessageContent,
   testConnection,
 } from './llm/deepseek.js';
+import {
+  compactLlmHistory,
+  upsertSession,
+  listSessions,
+  getSession,
+  findLatestSessionByUrl,
+  deleteSession,
+  clearSessions,
+} from './shared/sessions.js';
 
 const manifestCache = new Map();
 
@@ -70,6 +81,21 @@ async function discoverOnTab(tabId, tabUrl) {
 async function extractContextOnTab(tabId, maxChars) {
   await ensurePageAgent(tabId);
   return runInMain(tabId, (limit) => window.__dshExtractPageContext(limit), [maxChars]);
+}
+
+async function runUiActionOnTab(tabId, fnName, opts = {}) {
+  await ensurePageAgent(tabId);
+  return runInMain(
+    tabId,
+    (fn, payload) => {
+      const targetFn = window[fn];
+      if (typeof targetFn !== 'function') {
+        return { ok: false, error: 'agent-missing', message: `页内函数 ${fn} 未注入` };
+      }
+      return targetFn(payload);
+    },
+    [fnName, opts]
+  );
 }
 
 async function invokeOnTab(tabId, tabUrl, toolName, args, { confirm = false, config }) {
@@ -168,7 +194,7 @@ function buildAgentTools(discovery, config) {
       function: {
         name: 'page_read_context',
         description:
-          '读取当前网页的可视正文、标题层级和用户选区内容（当页面未提供所需 WebMCP 工具或需要补充正文细节时使用）。',
+          '读取当前网页的可视正文、标题层级和用户选区内容（用于了解当前页面文字内容）。',
         parameters: {
           type: 'object',
           properties: {
@@ -179,17 +205,126 @@ function buildAgentTools(discovery, config) {
     });
   }
 
+  if (config.allowPageUiActions !== false) {
+    tools.push(
+      {
+        type: 'function',
+        function: {
+          name: 'page_inspect_ui',
+          description:
+            '扫描当前网页上的可交互界面元素（按钮、链接、输入框、代码编辑器、下拉框、复选框等），返回 ref（如 el_1）、标签文字、类型和当前值。操作页面前先调用它定位元素。',
+          parameters: {
+            type: 'object',
+            properties: {
+              query: { type: 'string', description: '可选：按关键词过滤元素（如"提交"、"搜索"、"代码"）' },
+              limit: { type: 'number', description: '最多返回元素数，默认 80，上限 150' },
+            },
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'page_click',
+          description:
+            '直接点击网页上的按钮、链接、选项卡或复选框（无需站点支持 WebMCP）。优先传 page_inspect_ui 返回的 ref，也可传 text 或 selector。',
+          parameters: {
+            type: 'object',
+            properties: {
+              ref: { type: 'string', description: 'page_inspect_ui 返回的元素编号，如 el_3' },
+              text: { type: 'string', description: '元素上的文字/aria-label 匹配（如"运行测试"）' },
+              selector: { type: 'string', description: '可选 CSS 选择器' },
+              waitMs: { type: 'number', description: '点击后等待页面响应的毫秒数，默认 250' },
+            },
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'page_fill',
+          description:
+            '在网页输入框、文本框、富文本或代码编辑器（支持 React/Vue 表单、Monaco、CodeMirror、contenteditable）中填入内容。',
+          parameters: {
+            type: 'object',
+            properties: {
+              ref: { type: 'string', description: 'page_inspect_ui 返回的元素编号' },
+              text: { type: 'string', description: '输入框标签/placeholder 匹配' },
+              selector: { type: 'string', description: '可选 CSS 选择器' },
+              value: { type: 'string', description: '要填入的文本或代码内容' },
+              clear: { type: 'boolean', description: '填入前是否清空原内容，默认 true' },
+              pressEnter: { type: 'boolean', description: '填入后是否按回车提交，默认 false' },
+            },
+            required: ['value'],
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'page_select',
+          description: '在网页 <select> 下拉框中选择指定选项（按 value 或显示文字 label 匹配）。',
+          parameters: {
+            type: 'object',
+            properties: {
+              ref: { type: 'string', description: '下拉框 ref' },
+              text: { type: 'string', description: '下拉框标签匹配' },
+              selector: { type: 'string', description: '可选 CSS 选择器' },
+              value: { type: 'string', description: '选项 value' },
+              label: { type: 'string', description: '选项显示文本' },
+            },
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'page_scroll',
+          description: '滚动当前网页或把某个元素滚动到可视区域中央。',
+          parameters: {
+            type: 'object',
+            properties: {
+              direction: { type: 'string', enum: ['down', 'up', 'top', 'bottom'], description: '滚动方向，默认 down' },
+              amount: { type: 'number', description: '滚动像素数，默认 600' },
+              ref: { type: 'string', description: '可选：滚动到指定元素 ref' },
+              selector: { type: 'string', description: '可选：滚动到指定 CSS 选择器' },
+            },
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'page_press_key',
+          description: '向焦点元素或指定元素发送键盘按键事件（如 Enter、Escape、Tab）。',
+          parameters: {
+            type: 'object',
+            properties: {
+              key: { type: 'string', description: '按键名，如 Enter / Escape / Tab' },
+              ref: { type: 'string', description: '可选目标元素 ref' },
+              selector: { type: 'string', description: '可选 CSS 选择器' },
+            },
+            required: ['key'],
+          },
+        },
+      }
+    );
+  }
+
   return tools;
 }
 
 function buildSystemPrompt(discovery, fallbackContext, config) {
   const lines = [
-    '你是「帮我看看」，一个遵循 dsh-webmcp 策略的浏览器智能助手。',
+    '你是「帮我看看」，一个既兼容 W3C WebMCP 协议、又能直接操作任意网页界面的浏览器智能助手。',
     '核心工作策略：',
-    '1. 优先利用当前网页通过 W3C WebMCP 协议暴露的站点工具（webmcp_invoke）获取实时、结构化数据或执行受控操作，不要编造页面不存在的数据。',
-    '2. 若站点工具无法满足问题，或当前站点未暴露 WebMCP 工具，则依据提取的网页正文/选区内容（或调用 page_read_context）作答，并明确指出数据来源。',
-    '3. 若遇到标注 destructiveHint:true 的工具被用户拒绝，向用户说明已尊重取消决定并提供替代建议。',
-    '4. 默认使用简洁清晰的中文回答，善用小标题、列表或表格突出重点。',
+    '1. 若当前页面暴露了 W3C WebMCP 站点工具，优先使用 `webmcp_invoke` 调用合适工具。',
+    config.allowPageUiActions !== false
+      ? '2. 即使当前页面没有暴露任何 WebMCP 工具，你也可以直接操作网页界面！当用户要求点击按钮、填表、填代码、下拉选择或翻页时，先用 `page_inspect_ui` 扫描页面可交互元素拿到 `ref`，再用 `page_click` / `page_fill` / `page_select` / `page_scroll` / `page_press_key` 直接完成操作；切勿说“网站不支持 WebMCP 所以无法操作”。'
+      : '2. 当前已关闭直接操作页面界面功能，请仅基于 WebMCP 工具或网页正文作答。',
+    '3. 执行关键页面操作后，如有需要请再次调用 `page_inspect_ui` 或 `page_read_context` 验证界面结果。',
+    '4. 若破坏性或敏感操作（如 `destructiveHint: true` 或涉及删除/付款按钮）被用户拒绝，尊重用户选择并告知已取消。',
+    '5. 默认使用简洁清晰的中文回答，善用小标题、列表或表格突出重点。',
     '',
     `当前页面标题: ${discovery.title || '(无标题)'}`,
     `当前页面 URL: ${discovery.url || '(未知)'}`,
@@ -264,6 +399,7 @@ chrome.runtime.onConnect.addListener((port) => {
 
   const state = {
     history: [],
+    sessionId: null,
     lastUrl: null,
     lastDiscovery: null,
     abortController: null,
@@ -319,12 +455,24 @@ chrome.runtime.onConnect.addListener((port) => {
     });
   };
 
-  const handleAsk = async ({ prompt, selection, resetHistory }) => {
+  const handleAsk = async ({
+    prompt,
+    selection,
+    images,
+    allowPageUiActions,
+    resetHistory,
+    sessionId,
+  }) => {
     abortCurrent();
     const ctrl = new AbortController();
     state.abortController = ctrl;
 
-    const config = await loadConfig();
+    let config = await loadConfig();
+    if (typeof allowPageUiActions === 'boolean' && allowPageUiActions !== config.allowPageUiActions) {
+      config = await saveConfig({ allowPageUiActions });
+    } else if (typeof allowPageUiActions === 'boolean') {
+      config = { ...config, allowPageUiActions };
+    }
     if (!config.apiKey) {
       safePost({
         type: 'error',
@@ -345,6 +493,7 @@ chrome.runtime.onConnect.addListener((port) => {
       state.history = [];
       state.lastDiscovery = null;
     }
+    if (sessionId) state.sessionId = sessionId;
 
     let discovery;
     try {
@@ -375,7 +524,8 @@ chrome.runtime.onConnect.addListener((port) => {
     const userText = selection
       ? `${prompt}\n\n[用户选中的页面文本]\n${selection}`
       : prompt;
-    state.history.push({ role: 'user', content: userText });
+    const userMessageContent = buildUserMessageContent(userText, images);
+    state.history.push({ role: 'user', content: userMessageContent });
 
     const systemPrompt = buildSystemPrompt(discovery, fallbackContext, config);
     const agentTools = buildAgentTools(discovery, config);
@@ -404,9 +554,9 @@ chrome.runtime.onConnect.addListener((port) => {
         workingHistory.push(assistantMsg);
 
         if (!assistantMsg.tool_calls || assistantMsg.tool_calls.length === 0) {
-          state.history = prepareMessagesForRequest(workingHistory, {
-            keepReasoningInCurrentTurn: false,
-          });
+          state.history = compactLlmHistory(
+            prepareMessagesForRequest(workingHistory, { keepReasoningInCurrentTurn: false })
+          );
           safePost({ type: 'done', usage: result.usage || null });
           return;
         }
@@ -468,6 +618,60 @@ chrome.runtime.onConnect.addListener((port) => {
                 ok: true,
                 ...(await extractContextOnTab(tabId, limit)),
               };
+            } else if (toolName === 'page_inspect_ui') {
+              if (config.allowPageUiActions === false) {
+                toolResult = { ok: false, error: 'ui-disabled', message: '已在设置中关闭直接操作网页界面' };
+              } else {
+                const rawUi = await runUiActionOnTab(tabId, '__bwkkInspectUI', parsedArgs);
+                if (rawUi?.ok && rawUi.elements) {
+                  const trimmed = truncateToolResult(rawUi, config.maxResultChars);
+                  toolResult = typeof trimmed.result === 'object' ? { ...trimmed.result, ok: true } : trimmed.result;
+                  if (trimmed.truncated || trimmed.truncatedHumanFields) {
+                    toolResult.truncated = true;
+                  }
+                } else {
+                  toolResult = rawUi;
+                }
+              }
+            } else if (toolName === 'page_click') {
+              if (config.allowPageUiActions === false) {
+                toolResult = { ok: false, error: 'ui-disabled', message: '已在设置中关闭直接操作网页界面' };
+              } else {
+                let approved = true;
+                if (config.requireConfirmDestructive) {
+                  const desc = await runUiActionOnTab(tabId, '__bwkkDescribeTarget', parsedArgs);
+                  const labelText = [desc?.label, desc?.text].filter(Boolean).join(' ');
+                  if (desc?.found && isSensitiveUiTarget(labelText)) {
+                    approved = await requestUserConfirmation(
+                      'page_click',
+                      { ...parsedArgs, targetLabel: desc.label || desc.text },
+                      { destructiveHint: true, reason: `即将点击敏感按钮「${desc.label || desc.text}」` },
+                      ctrl.signal
+                    );
+                  }
+                }
+                if (!approved) {
+                  toolResult = { ok: false, error: 'user-denied', message: '用户取消了该敏感点击操作' };
+                } else {
+                  toolResult = await runUiActionOnTab(tabId, '__bwkkClick', parsedArgs);
+                }
+              }
+            } else if (toolName === 'page_fill') {
+              toolResult = config.allowPageUiActions === false
+                ? { ok: false, error: 'ui-disabled', message: '已在设置中关闭直接操作网页界面' }
+                : await runUiActionOnTab(tabId, '__bwkkFill', parsedArgs);
+            } else if (toolName === 'page_select') {
+              toolResult = config.allowPageUiActions === false
+                ? { ok: false, error: 'ui-disabled', message: '已在设置中关闭直接操作网页界面' }
+                : await runUiActionOnTab(tabId, '__bwkkSelect', parsedArgs);
+            } else if (toolName === 'page_scroll') {
+              toolResult = config.allowPageUiActions === false
+                ? { ok: false, error: 'ui-disabled', message: '已在设置中关闭直接操作网页界面' }
+                : await runUiActionOnTab(tabId, '__bwkkScroll', parsedArgs);
+            } else if (toolName === 'page_press_key') {
+              toolResult = config.allowPageUiActions === false
+                ? { ok: false, error: 'ui-disabled', message: '已在设置中关闭直接操作网页界面' }
+                : await runUiActionOnTab(tabId, '__bwkkPressKey', parsedArgs);
             } else {
               toolResult = {
                 ok: false,
@@ -486,12 +690,20 @@ chrome.runtime.onConnect.addListener((port) => {
             };
           }
 
+          const surfaceTag =
+            toolResult?.surface ||
+            (toolName === 'page_read_context'
+              ? 'dom-fallback'
+              : toolName.startsWith('page_')
+                ? 'dom-ui'
+                : 'webmcp');
+
           safePost({
             type: 'tool_end',
             callId: tc.id,
             name: toolName,
             ok: toolResult?.ok !== false,
-            surface: toolResult?.surface || (toolName === 'page_read_context' ? 'dom-fallback' : 'webmcp'),
+            surface: surfaceTag,
             durationMs: Date.now() - startedAt,
             summary: summarizeToolResult(toolResult),
             truncated: Boolean(toolResult?.truncated || toolResult?.truncatedHumanFields),
@@ -519,9 +731,9 @@ chrome.runtime.onConnect.addListener((port) => {
           onDelta: (delta) => safePost({ type: 'delta', channel: delta.type, text: delta.text }),
         });
         workingHistory.push(finalRes.message);
-        state.history = prepareMessagesForRequest(workingHistory, {
-          keepReasoningInCurrentTurn: false,
-        });
+        state.history = compactLlmHistory(
+          prepareMessagesForRequest(workingHistory, { keepReasoningInCurrentTurn: false })
+        );
         safePost({ type: 'done', usage: finalRes.usage || null });
       }
     } catch (err) {
@@ -581,6 +793,62 @@ chrome.runtime.onConnect.addListener((port) => {
       const cfg = sanitizeConfig(msg.config);
       const res = await testConnection(cfg);
       safePost({ type: 'connection_result', ...res });
+    } else if (msg.type === 'capture_tab') {
+      try {
+        const winId = port.sender?.tab?.windowId;
+        const dataUrl = await chrome.tabs.captureVisibleTab(winId, { format: 'jpeg', quality: 82 });
+        safePost({ type: 'captured_image', dataUrl });
+      } catch (err) {
+        safePost({
+          type: 'capture_error',
+          message: `页面截图失败：${err?.message || err}`,
+        });
+      }
+    } else if (msg.type === 'restore_for_url') {
+      const tabUrl = msg.url || port.sender?.tab?.url || '';
+      const session = await findLatestSessionByUrl(tabUrl);
+      if (session) {
+        state.sessionId = session.id;
+        state.history = Array.isArray(session.llmHistory) ? session.llmHistory : [];
+        state.lastUrl = session.url || tabUrl;
+      }
+      safePost({ type: 'session_restored', session: session || null });
+    } else if (msg.type === 'save_session') {
+      if (msg.sessionId && Array.isArray(msg.turns) && msg.turns.length > 0) {
+        state.sessionId = msg.sessionId;
+        const sessions = await upsertSession({
+          id: msg.sessionId,
+          url: msg.url || port.sender?.tab?.url || '',
+          title: msg.title || '',
+          updatedAt: Date.now(),
+          turns: msg.turns,
+          llmHistory: state.history,
+        });
+        safePost({ type: 'session_saved', sessionId: msg.sessionId, sessions });
+      }
+    } else if (msg.type === 'list_sessions') {
+      const sessions = await listSessions();
+      safePost({ type: 'sessions_list', sessions });
+    } else if (msg.type === 'load_session') {
+      const session = await getSession(msg.sessionId);
+      if (session) {
+        state.sessionId = session.id;
+        state.history = Array.isArray(session.llmHistory) ? session.llmHistory : [];
+        state.lastUrl = session.url || port.sender?.tab?.url || '';
+      }
+      safePost({ type: 'session_loaded', session: session || null });
+    } else if (msg.type === 'delete_session') {
+      const sessions = await deleteSession(msg.sessionId);
+      if (state.sessionId === msg.sessionId) {
+        state.sessionId = null;
+        state.history = [];
+      }
+      safePost({ type: 'sessions_list', sessions });
+    } else if (msg.type === 'clear_sessions') {
+      const sessions = await clearSessions();
+      state.sessionId = null;
+      state.history = [];
+      safePost({ type: 'sessions_list', sessions });
     }
   });
 });

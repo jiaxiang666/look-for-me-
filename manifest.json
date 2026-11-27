@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "帮我看看（jiaxiang666）- WebMCP AI 助手",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "author": "jiaxiang666",
   "homepage_url": "https://github.com/jiaxiang666/look-for-me-",
   "description": "by jiaxiang666 · 基于 dsh-webmcp 策略的独立浏览器助手：支持 DeepSeek API 独立配置、W3C WebMCP 工具发现与调用、网页正文降级与悬浮可调对话窗。",
